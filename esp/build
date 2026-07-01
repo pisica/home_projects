@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+FQBN="esp8266:esp8266:nodemcuv2"
+
+if [[ -z "${ESP_HOME:-}" ]]; then
+    echo "Error: ESP_HOME is not set. Run 'source activate' first." >&2
+    exit 1
+fi
+
+usage() {
+    cat <<EOF
+Usage: build <sketch> [options]
+
+<sketch> can be a sketch name (searched for under \$ESP_HOME) or a path
+relative to \$ESP_HOME, e.g. backyard_irrigation/transmitter.
+
+Flags:
+  -c, --compile      Compile the sketch
+  -f, --flash        Flash to connected ESP
+  -p, --port <port>  USB port (e.g. /dev/ttyUSB0)
+  -h, --help         Show this help
+
+Examples:
+  build transmitter -c                            # compile only
+  build transmitter -f                            # flash only (uses existing build)
+  build backyard_irrigation/transmitter -c -f      # compile then flash
+  build backyard_irrigation/transmitter -c -f -p /dev/ttyUSB0
+EOF
+    exit 0
+}
+
+die() { echo "Error: $*" >&2; exit 1; }
+
+resolve_target_dir() {
+    local target="$1"
+
+    if [[ -d "$ESP_HOME/$target" ]]; then
+        echo "$ESP_HOME/$target"
+        return
+    fi
+
+    local matches
+    matches=$(find "$ESP_HOME" -mindepth 1 -type d -name "$target" -not -path "*/build" -not -path "*/build/*")
+
+    local count
+    count=$(echo "$matches" | grep -c . || true)
+
+    if [[ $count -eq 0 ]]; then
+        die "Sketch not found: $target"
+    elif [[ $count -gt 1 ]]; then
+        echo "Multiple sketches named '$target' found — specify a path relative to \$ESP_HOME:" >&2
+        echo "$matches" | sed "s|^$ESP_HOME/||; s/^/  /" >&2
+        exit 1
+    fi
+
+    echo "$matches"
+}
+
+detect_port() {
+    local ports
+    ports=$(arduino-cli board list 2>/dev/null \
+        | awk 'NR>1 && /serial/ {print $1}')
+
+    local count
+    count=$(echo "$ports" | grep -c . || true)
+
+    if [[ $count -eq 0 ]]; then
+        die "No serial devices detected. Is the ESP plugged in?"
+    elif [[ $count -eq 1 ]]; then
+        echo "$ports"
+    else
+        echo "Multiple serial ports found — specify one with -p:" >&2
+        echo "$ports" | sed 's/^/  /' >&2
+        exit 1
+    fi
+}
+
+do_compile() {
+    echo "--- Compiling $TARGET ---"
+    arduino-cli compile \
+        --fqbn "$FQBN" \
+        --output-dir "$TARGET_DIR/build" \
+        "$TARGET_DIR/"
+    echo "--- Compile OK. Output in $TARGET_DIR/build/ ---"
+}
+
+do_flash() {
+    local port="$1"
+    echo "--- Flashing $TARGET on $port ---"
+    arduino-cli upload \
+        --fqbn "$FQBN" \
+        --port "$port" \
+        --input-dir "$TARGET_DIR/build" \
+        "$TARGET_DIR/"
+    echo "--- Flash OK ---"
+}
+
+# --- Argument parsing ---
+[[ $# -eq 0 ]] && usage
+
+TARGET="$1"; shift
+TARGET_DIR="$(resolve_target_dir "$TARGET")"
+
+DO_COMPILE=false
+DO_FLASH=false
+PORT=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -c|--compile) DO_COMPILE=true ;;
+        -f|--flash)   DO_FLASH=true ;;
+        -p|--port)    [[ $# -lt 2 ]] && die "--port requires an argument"; PORT="$2"; shift ;;
+        -h|--help)    usage ;;
+        *) die "Unknown option: $1" ;;
+    esac
+    shift
+done
+
+[[ "$DO_COMPILE" == false && "$DO_FLASH" == false ]] && usage
+
+# --- Execute ---
+if [[ "$DO_COMPILE" == true ]]; then
+    mkdir -p "$TARGET_DIR/build"
+    do_compile
+fi
+
+if [[ "$DO_FLASH" == true ]]; then
+    [[ -d "$TARGET_DIR/build" ]] || die "No build output found. Run with -c first."
+    [[ -z "$PORT" ]] && PORT="$(detect_port)"
+    do_flash "$PORT"
+fi
