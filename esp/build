@@ -10,10 +10,10 @@ fi
 
 usage() {
     cat <<EOF
-Usage: build <sketch> [options]
+Usage: build [options] <sketch-dir>
 
-<sketch> can be a sketch name (searched for under \$ESP_HOME) or a path
-relative to \$ESP_HOME, e.g. backyard_irrigation/transmitter.
+<sketch-dir> is a path (relative to the current directory, or absolute)
+to a folder containing a .ino sketch file.
 
 Flags:
   -c, --compile      Compile the sketch
@@ -22,10 +22,10 @@ Flags:
   -h, --help         Show this help
 
 Examples:
-  build transmitter -c                            # compile only
-  build transmitter -f                            # flash only (uses existing build)
-  build backyard_irrigation/transmitter -c -f      # compile then flash
-  build backyard_irrigation/transmitter -c -f -p /dev/ttyUSB0
+  build -c transmitter                             # compile only
+  build -f transmitter                             # flash only (uses existing build)
+  build -c -f backyard_irrigation/transmitter       # compile then flash
+  build -c -f -p /dev/ttyUSB0 backyard_irrigation/transmitter
 EOF
     exit 0
 }
@@ -35,32 +35,20 @@ die() { echo "Error: $*" >&2; exit 1; }
 resolve_target_dir() {
     local target="$1"
 
-    if [[ -d "$ESP_HOME/$target" ]]; then
-        echo "$ESP_HOME/$target"
-        return
-    fi
+    [[ -d "$target" ]] || die "Not a directory: $target"
 
-    local matches
-    matches=$(find "$ESP_HOME" -mindepth 1 -type d -name "$target" -not -path "*/build" -not -path "*/build/*")
+    local dir
+    dir="$(cd "$target" && pwd)"
 
-    local count
-    count=$(echo "$matches" | grep -c . || true)
+    compgen -G "$dir/*.ino" > /dev/null || die "No .ino sketch found in: $dir"
 
-    if [[ $count -eq 0 ]]; then
-        die "Sketch not found: $target"
-    elif [[ $count -gt 1 ]]; then
-        echo "Multiple sketches named '$target' found — specify a path relative to \$ESP_HOME:" >&2
-        echo "$matches" | sed "s|^$ESP_HOME/||; s/^/  /" >&2
-        exit 1
-    fi
-
-    echo "$matches"
+    echo "$dir"
 }
 
 detect_port() {
     local ports
     ports=$(arduino-cli board list 2>/dev/null \
-        | awk 'NR>1 && /serial/ {print $1}')
+        | awk 'NR>1 && /USB/ {print $1}')
 
     local count
     count=$(echo "$ports" | grep -c . || true)
@@ -99,12 +87,10 @@ do_flash() {
 # --- Argument parsing ---
 [[ $# -eq 0 ]] && usage
 
-TARGET="$1"; shift
-TARGET_DIR="$(resolve_target_dir "$TARGET")"
-
 DO_COMPILE=false
 DO_FLASH=false
 PORT=""
+TARGET=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -112,12 +98,19 @@ while [[ $# -gt 0 ]]; do
         -f|--flash)   DO_FLASH=true ;;
         -p|--port)    [[ $# -lt 2 ]] && die "--port requires an argument"; PORT="$2"; shift ;;
         -h|--help)    usage ;;
-        *) die "Unknown option: $1" ;;
+        -*)           die "Unknown option: $1" ;;
+        *)
+            [[ -n "$TARGET" ]] && die "Unexpected argument: $1 (sketch-dir already set to '$TARGET')"
+            TARGET="$1"
+            ;;
     esac
     shift
 done
 
+[[ -z "$TARGET" ]] && die "Missing <sketch-dir> argument"
 [[ "$DO_COMPILE" == false && "$DO_FLASH" == false ]] && usage
+
+TARGET_DIR="$(resolve_target_dir "$TARGET")"
 
 # --- Execute ---
 if [[ "$DO_COMPILE" == true ]]; then

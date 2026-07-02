@@ -1,0 +1,7 @@
+// Copy this file to receiver_mac.h (gitignored) and fill in the real
+// MAC address of the paired receiver ESP8266.
+//
+// Read it off the receiver board via Serial.println(WiFi.macAddress())
+// in its setup(), then flash and check the serial monitor.
+
+#define RECEIVER_MAC {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF}

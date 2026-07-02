@@ -1,0 +1,13 @@
+
+int input;
+
+void setup() {
+  pinMode(D1, INPUT);
+  Serial.begin(115200);
+}
+
+void loop() {
+  input = digitalRead(D1);
+  Serial.println(input);
+  delay(1000);
+}
