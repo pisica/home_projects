@@ -13,8 +13,6 @@ typedef struct struct_message {
 
 struct_message outgoingMessage;
 
-int input;
-bool wasActive = false;
 unsigned long lastSend = 0;
 const unsigned long sendInterval = 500; // ms between sends while D1 is LOW (signal active)
 
@@ -31,8 +29,8 @@ void onDataSent(uint8_t *mac, uint8_t sendStatus) {
 void setup() {
   Serial.begin(115200);
   // PC817 output is active-low (pulls toward 0V when the 24V signal is
-  // present); the pull-up gives D1 a defined idle state instead of floating.
-  pinMode(D1, INPUT_PULLUP);
+  // present); the opto module provides its own pull-up to 3V3.
+  pinMode(D1, INPUT);
 
   WiFi.mode(WIFI_STA);
 
@@ -49,18 +47,9 @@ void setup() {
 }
 
 void loop() {
-  input = digitalRead(D1);
-
-  if (input == LOW) {
-    wasActive = true;
-
-    if (millis() - lastSend >= sendInterval) {
-      lastSend = millis();
-      logTimestamped("Sending IRRIGATE_ON");
-      esp_now_send(receiverMac, (uint8_t *)&outgoingMessage, sizeof(outgoingMessage));
-    }
-  } else if (wasActive) {
-    wasActive = false;
-    logTimestamped("IRRIGATE_OFF");
+  if (digitalRead(D1) == LOW && millis() - lastSend >= sendInterval) {
+    lastSend = millis();
+    logTimestamped("Sending IRRIGATE_ON");
+    esp_now_send(receiverMac, (uint8_t *)&outgoingMessage, sizeof(outgoingMessage));
   }
 }
