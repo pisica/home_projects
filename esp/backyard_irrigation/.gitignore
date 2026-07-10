@@ -8,5 +8,6 @@ build/
 # OS
 .DS_Store
 
-# Local device config (real MAC addresses etc.) — see *.h.example for the template
-transmitter/receiver_mac.h
+# Local device config (real MAC addresses, OTA password, etc.) — see *.h.example for the template
+transmitter/secrets.h
+receiver/secrets.h

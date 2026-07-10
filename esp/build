@@ -17,7 +17,8 @@ to a folder containing a .ino sketch file.
 
 Flags:
   -c, --compile      Compile the sketch
-  -f, --flash        Flash to connected ESP
+  -f, --flash        Flash to connected ESP over USB
+  -o, --ota <ip>     Flash to a connected ESP over WiFi (OTA), given its IP
   -p, --port <port>  USB port (e.g. /dev/ttyUSB0)
   -h, --help         Show this help
 
@@ -26,6 +27,12 @@ Examples:
   build -f transmitter                             # flash only (uses existing build)
   build -c -f backyard_irrigation/transmitter       # compile then flash
   build -c -f -p /dev/ttyUSB0 backyard_irrigation/transmitter
+  build -c -o 192.168.1.42 backyard_irrigation/transmitter   # compile then OTA-flash
+
+-o/--ota requires the sketch to have ArduinoOTA enabled, and reads the OTA
+password from that sketch's secrets.h (gitignored). It also opens a temporary
+ufw rule (needs sudo) so the ESP can connect back to this machine, and closes
+it again once the flash finishes.
 EOF
     exit 0
 }
@@ -68,6 +75,7 @@ do_compile() {
     echo "--- Compiling $TARGET ---"
     arduino-cli compile \
         --fqbn "$FQBN" \
+        --library "$ESP_HOME/libraries/EspUtils" \
         --output-dir "$TARGET_DIR/build" \
         "$TARGET_DIR/"
     echo "--- Compile OK. Output in $TARGET_DIR/build/ ---"
@@ -84,18 +92,52 @@ do_flash() {
     echo "--- Flash OK ---"
 }
 
+do_ota_flash() {
+    local ip="$1"
+
+    local espota_py
+    espota_py="$(find "$ARDUINO_DIRECTORIES_DATA/packages/esp8266/hardware/esp8266" -maxdepth 3 -name espota.py 2>/dev/null | sort -V | tail -1)"
+    [[ -n "$espota_py" ]] || die "espota.py not found. Is the esp8266 core installed?"
+
+    local bin_path="$TARGET_DIR/build/$(basename "$TARGET_DIR").ino.bin"
+    [[ -f "$bin_path" ]] || die "Build artifact not found: $bin_path (run with -c first)"
+
+    local secrets_file="$TARGET_DIR/secrets.h"
+    [[ -f "$secrets_file" ]] || die "secrets.h not found in $TARGET_DIR — needed to read OTA_PASSWORD"
+
+    local password
+    password="$(grep -oP '(?<=#define OTA_PASSWORD ")[^"]+' "$secrets_file" || true)"
+    [[ -n "$password" ]] || die "OTA_PASSWORD not found in $secrets_file"
+
+    # Fixed host port (rather than espota.py's default random 10000-60000) so
+    # only one narrow, temporary firewall rule is ever needed: the ESP
+    # connects back to this machine on this port to receive the firmware.
+    local host_port=40103
+
+    echo "--- Opening temporary firewall rule for $ip:$host_port ---"
+    sudo ufw allow from "$ip" to any port "$host_port" proto tcp comment "temp: OTA flash"
+    trap 'echo "--- Closing temporary firewall rule ---"; sudo ufw delete allow from "'"$ip"'" to any port '"$host_port"' proto tcp >/dev/null 2>&1 || true' EXIT
+
+    echo "--- OTA flashing $TARGET to $ip ---"
+    python3 "$espota_py" -i "$ip" -a "$password" -f "$bin_path" -P "$host_port"
+    echo "--- OTA flash OK ---"
+}
+
 # --- Argument parsing ---
 [[ $# -eq 0 ]] && usage
 
 DO_COMPILE=false
 DO_FLASH=false
+DO_OTA=false
 PORT=""
+OTA_IP=""
 TARGET=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -c|--compile) DO_COMPILE=true ;;
         -f|--flash)   DO_FLASH=true ;;
+        -o|--ota)     [[ $# -lt 2 ]] && die "--ota requires an argument"; DO_OTA=true; OTA_IP="$2"; shift ;;
         -p|--port)    [[ $# -lt 2 ]] && die "--port requires an argument"; PORT="$2"; shift ;;
         -h|--help)    usage ;;
         -*)           die "Unknown option: $1" ;;
@@ -108,7 +150,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -z "$TARGET" ]] && die "Missing <sketch-dir> argument"
-[[ "$DO_COMPILE" == false && "$DO_FLASH" == false ]] && usage
+[[ "$DO_FLASH" == true && "$DO_OTA" == true ]] && die "Use either -f (USB) or -o (OTA), not both"
+[[ "$DO_COMPILE" == false && "$DO_FLASH" == false && "$DO_OTA" == false ]] && usage
 
 TARGET_DIR="$(resolve_target_dir "$TARGET")"
 
@@ -122,4 +165,9 @@ if [[ "$DO_FLASH" == true ]]; then
     [[ -d "$TARGET_DIR/build" ]] || die "No build output found. Run with -c first."
     [[ -z "$PORT" ]] && PORT="$(detect_port)"
     do_flash "$PORT"
+fi
+
+if [[ "$DO_OTA" == true ]]; then
+    [[ -d "$TARGET_DIR/build" ]] || die "No build output found. Run with -c first."
+    do_ota_flash "$OTA_IP"
 fi
